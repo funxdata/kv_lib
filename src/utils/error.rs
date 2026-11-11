@@ -50,12 +50,12 @@ impl KvError {
         Self::new(400606, msg)
     }
 
-    pub fn not_found(code: &str) -> Self {
-        Self::new(404100, format!("collection not found: {code}"))
+    pub fn invalid_value_type(msg: impl Into<String>) -> Self {
+        Self::new(400607, msg)
     }
 
-    pub fn conflict(code: &str) -> Self {
-        Self::new(409100, format!("collection already exists: {code}"))
+    pub fn collection_not_empty(code: &str) -> Self {
+        Self::new(400608, format!("collection is not empty: {code}"))
     }
 
     pub fn version_conflict(key: &str) -> Self {
@@ -76,10 +76,6 @@ impl KvError {
 
     pub fn index(msg: impl Into<String>) -> Self {
         Self::new(500603, msg)
-    }
-
-    pub fn output_too_large() -> Self {
-        Self::new(500900, "response exceeds 64 KiB")
     }
 }
 

@@ -29,7 +29,7 @@ fn timed<T>(stages: &mut Vec<(String, f64)>, name: &str, f: impl FnOnce() -> T) 
 
 /// End-to-end smoke test: cold schema, collection, 1k writes, retrieval,
 /// vector repair, stats, rebuild and cleanup. Every stage is timed and the
-/// report is written to `target/kv_smoke_timing.json`.
+/// report is written to `target/kv_smoke_timing.json`; Markdown analysis lives in `docs/kv_smoke_timing.md`.
 ///
 /// Run with:
 ///   cargo test --test smoke -- --nocapture

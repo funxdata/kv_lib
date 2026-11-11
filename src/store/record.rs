@@ -1,16 +1,16 @@
-use crate::db::{as_i64, as_optional_string, as_string, in_list, quote};
-use crate::error::{KvError, Result};
-use crate::store::Store;
-use crate::store::collection::{Collection, bump_generation, get_collection};
-use crate::store::shard::{Shard, ensure_active_shard, list_shards, maybe_seal, refresh_shard};
+use super::Store;
+use super::collection::{Collection, bump_generation, get_collection};
+use super::shard::{Shard, ensure_active_shard, list_shards, maybe_seal, refresh_shard};
+use crate::utils::db::{as_i64, as_optional_string, as_string, in_list, quote};
+use crate::utils::error::{KvError, Result};
 use crate::utils::hex;
 use crate::utils::text_hash::sha256_hex;
 use serde_json::{Value, json};
 
 const MAX_VALUE_BYTES: usize = 256 * 1024;
-const MAX_TEXT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_META_BYTES: usize = 8 * 1024;
-const MAX_BATCH: usize = 500;
+pub(crate) const MAX_BATCH: usize = 500;
 
 #[derive(Debug, Clone, Default)]
 pub struct PutItem {
@@ -23,7 +23,6 @@ pub struct PutItem {
     /// 业务排名：数值越小越靠前，`0` 表示未排名。
     pub rank: Option<i64>,
     pub vector: Option<Vec<f32>>,
-    pub dim: Option<i64>,
     pub force: bool,
     pub if_version: Option<i64>,
 }
@@ -63,6 +62,7 @@ pub struct Record {
     pub rank: i64,
     pub dim: i64,
     pub vector: Option<Vec<f32>>,
+    pub has_vector: bool,
     pub version: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -80,7 +80,7 @@ impl Record {
         object.insert("version".into(), json!(self.version));
         object.insert("rank".into(), json!(self.rank));
         object.insert("dim".into(), json!(self.dim));
-        object.insert("has_vector".into(), json!(self.vector.is_some()));
+        object.insert("has_vector".into(), json!(self.has_vector));
         object.insert("text_hash".into(), json!(self.text_hash));
         object.insert("created_at".into(), json!(self.created_at));
         object.insert("updated_at".into(), json!(self.updated_at));
@@ -103,14 +103,6 @@ pub struct GetResult {
     pub missing: Vec<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ListResult {
-    pub list: Vec<Value>,
-    pub page: usize,
-    pub page_size: usize,
-    pub total: i64,
-}
-
 pub fn validate_key(key: &str) -> Result<()> {
     if key.is_empty() || key.len() > 128 {
         return Err(KvError::invalid_key(key));
@@ -128,7 +120,7 @@ pub fn validate_key(key: &str) -> Result<()> {
 
 pub fn validate_value_type(value_type: &str) -> Result<()> {
     if value_type != "text" && value_type != "json" {
-        return Err(KvError::value_too_large(format!(
+        return Err(KvError::invalid_value_type(format!(
             "value_type must be text or json, got {value_type}"
         )));
     }
@@ -162,6 +154,7 @@ fn record_from_row(row: &Value) -> Result<Record> {
         rank: as_i64(row, "rank"),
         dim: as_i64(row, "dim"),
         vector,
+        has_vector: as_i64(row, "has_vector") == 1,
         version: as_i64(row, "version"),
         created_at: as_string(row, "created_at"),
         updated_at: as_string(row, "updated_at"),
@@ -174,10 +167,12 @@ fn record_from_row(row: &Value) -> Result<Record> {
 fn select_columns(with_vector: bool) -> &'static str {
     if with_vector {
         "key, value, value_type, text, text_hash, meta, rank, dim,
+         CASE WHEN vector IS NULL THEN 0 ELSE 1 END AS has_vector,
          CASE WHEN vector IS NULL THEN NULL ELSE hex(vector) END AS vector_hex,
          version, created_at, updated_at"
     } else {
         "key, value, value_type, text, text_hash, meta, rank, dim,
+         CASE WHEN vector IS NULL THEN 0 ELSE 1 END AS has_vector,
          version, created_at, updated_at"
     }
 }
@@ -202,6 +197,36 @@ fn find_in_shards(
         }
     }
     Ok(None)
+}
+
+/// Load all records touched by a batch with one query per shard.
+fn load_existing(
+    store: &Store,
+    collection: &Collection,
+    keys: &[String],
+) -> Result<std::collections::HashMap<String, (Shard, Record)>> {
+    let mut found = std::collections::HashMap::new();
+    if keys.is_empty() {
+        return Ok(found);
+    }
+    let list = in_list(keys);
+    for shard in list_shards(store, &collection.code, false)? {
+        let rows = store.query(
+            &shard.path,
+            &format!(
+                "SELECT {} FROM kv_record WHERE key IN ({})",
+                select_columns(true),
+                list
+            ),
+        )?;
+        for row in &rows {
+            let record = record_from_row(row)?;
+            found
+                .entry(record.key.clone())
+                .or_insert_with(|| (shard.clone(), record));
+        }
+    }
+    Ok(found)
 }
 
 pub fn get_records(
@@ -262,6 +287,16 @@ pub fn put_records(store: &Store, collection_code: &str, items: &[PutItem]) -> R
             "at most {MAX_BATCH} items per request"
         )));
     }
+    if items.is_empty() {
+        return Ok(PutResult {
+            written: 0,
+            skipped: 0,
+            failed: 0,
+            errors: Vec::new(),
+            model: store.embedder().model().to_string(),
+            dim: collection.dim,
+        });
+    }
     let active = ensure_active_shard(store, &collection)?;
 
     let mut result = PutResult {
@@ -273,9 +308,23 @@ pub fn put_records(store: &Store, collection_code: &str, items: &[PutItem]) -> R
         dim: collection.dim,
     };
     let mut touched: std::collections::HashMap<String, Shard> = std::collections::HashMap::new();
+    let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = std::collections::HashSet::new();
+    for key in &keys {
+        if !seen.insert(key.as_str()) {
+            duplicates.insert(key.as_str());
+        }
+    }
+    let mut existing = load_existing(store, &collection, &keys)?;
 
     for item in items {
-        match put_one(store, &collection, &active, item, &mut touched) {
+        let current = if duplicates.contains(item.key.as_str()) {
+            find_in_shards(store, &collection, &item.key)?
+        } else {
+            existing.remove(&item.key)
+        };
+        match put_one(store, &collection, &active, item, current, &mut touched) {
             Ok(PutOutcome::Written) => result.written += 1,
             Ok(PutOutcome::Skipped) => result.skipped += 1,
             Ok(PutOutcome::WrittenWithoutVector(err)) => {
@@ -318,11 +367,11 @@ fn put_one(
     collection: &Collection,
     active: &Shard,
     item: &PutItem,
+    existing: Option<(Shard, Record)>,
     touched: &mut std::collections::HashMap<String, Shard>,
 ) -> Result<PutOutcome> {
     validate_key(&item.key)?;
 
-    let existing = find_in_shards(store, collection, &item.key)?;
     let (target, old) = match existing {
         Some((shard, record)) => (shard, Some(record)),
         None => (active.clone(), None),
@@ -400,8 +449,21 @@ fn put_one(
         }
     }
     if let Some(hash) = &item.text_hash {
+        if !text.is_empty() && *hash != sha256_hex(&text) {
+            return Err(KvError::bad_request("text_hash does not match text"));
+        }
         text_hash = hash.clone();
     }
+    if value.contains('\0') || text.contains('\0') || meta_text.contains('\0') {
+        return Err(KvError::bad_request("NUL character is not allowed"));
+    }
+
+    let fallback_vector = || {
+        old.as_ref()
+            .filter(|record| record.text == text)
+            .map(|record| (record.vector.clone(), record.dim))
+            .unwrap_or((None, 0))
+    };
 
     if let Some(supplied) = &item.vector {
         let normalized = hex::normalize(supplied.clone())?;
@@ -421,6 +483,14 @@ fn put_one(
                 .as_ref()
                 .is_none_or(|record| record.text_hash != text_hash))
     {
+        if collection.model != store.embedder().model()
+            || collection.dim != store.embedder().dim() as i64
+        {
+            return Err(KvError::invalid_collection(format!(
+                "collection model/dim does not match embedder for {}",
+                collection.code
+            )));
+        }
         match store.embedder().embed(&text) {
             Ok(embedded) => match hex::normalize(embedded) {
                 Ok(normalized) if normalized.len() as i64 == collection.dim => {
@@ -433,19 +503,22 @@ fn put_one(
                         collection.dim,
                         normalized.len()
                     )));
-                    vector = None;
-                    dim = 0;
+                    let (fallback, fallback_dim) = fallback_vector();
+                    vector = fallback;
+                    dim = fallback_dim;
                 }
                 Err(err) => {
                     embed_error = Some(err);
-                    vector = None;
-                    dim = 0;
+                    let (fallback, fallback_dim) = fallback_vector();
+                    vector = fallback;
+                    dim = fallback_dim;
                 }
             },
             Err(err) => {
                 embed_error = Some(KvError::embedding(format!("{err:#}")));
-                vector = None;
-                dim = 0;
+                let (fallback, fallback_dim) = fallback_vector();
+                vector = fallback;
+                dim = fallback_dim;
             }
         }
     }
@@ -455,9 +528,11 @@ fn put_one(
             record.value != value
                 || record.value_type != value_type
                 || record.text != text
+                || record.text_hash != text_hash
                 || record.meta != meta
                 || record.rank != rank
                 || item.vector.is_some()
+                || item.force
         }
         None => true,
     };
@@ -515,6 +590,9 @@ pub fn delete_records(
 ) -> Result<DeleteResult> {
     store.ensure_schema()?;
     let collection = get_collection(store, collection_code)?;
+    if collection.state != 0 {
+        return Err(KvError::readonly_collection(&collection.code));
+    }
     if keys.len() > MAX_BATCH {
         return Err(KvError::bad_request(format!(
             "at most {MAX_BATCH} keys per request"
@@ -575,80 +653,46 @@ pub fn delete_records(
     })
 }
 
-pub fn list_records(
-    store: &Store,
-    collection_code: &str,
-    prefix: Option<&str>,
-    page: usize,
-    page_size: usize,
-    with_value: bool,
-    with_vector: bool,
-) -> Result<ListResult> {
+/// Delete all records whose key starts with `prefix`.
+///
+/// Used by the text-group upsert to replace the previous contents of one id
+/// before writing the new batch.
+pub fn delete_prefix(store: &Store, collection_code: &str, prefix: &str) -> Result<usize> {
+    if prefix.is_empty() {
+        return Err(KvError::invalid_key(prefix));
+    }
     store.ensure_schema()?;
     let collection = get_collection(store, collection_code)?;
-    if page == 0 || page_size == 0 || page_size > 100 {
-        return Err(KvError::bad_request(
-            "page must be >= 1 and page_size must be between 1 and 100",
-        ));
-    }
-    let offset = (page - 1) * page_size;
-    let filter = match prefix {
-        Some(prefix) if !prefix.is_empty() => {
-            format!(
-                "WHERE key LIKE {}",
-                quote(&format!("{}%", prefix.replace('%', "\\%")))
-            )
-        }
-        _ => String::new(),
-    };
-
-    let mut rows = Vec::new();
-    let mut total = 0i64;
+    let mut deleted = 0usize;
     for shard in list_shards(store, &collection.code, false)? {
-        let count = store.query(
+        let condition = format!("substr(key, 1, {}) = {}", prefix.len(), quote(prefix));
+        let rows = store.query(
             &shard.path,
-            &format!("SELECT COUNT(*) AS n FROM kv_record {filter}"),
+            &format!("SELECT COUNT(*) AS n FROM kv_record WHERE {condition}"),
         )?;
-        total += count.first().map(|row| as_i64(row, "n")).unwrap_or(0);
-        let result = store.query(
-            &shard.path,
-            &format!(
-                "SELECT {} FROM kv_record {filter}
-                 ORDER BY CASE WHEN rank <= 0 THEN 1 ELSE 0 END, rank, key
-                 LIMIT {page_size} OFFSET {offset}",
-                select_columns(with_vector)
-            ),
-        )?;
-        for row in &result {
-            let record = record_from_row(row)?;
-            rows.push(record);
+        let count = rows.first().map(|row| as_i64(row, "n")).unwrap_or(0);
+        if count <= 0 {
+            continue;
         }
+        store.execute(
+            &shard.path,
+            &format!("DELETE FROM kv_record WHERE {condition}"),
+        )?;
+        deleted += count as usize;
+        let _ = refresh_shard(store, &shard);
     }
-    rows.sort_by(|a, b| {
-        rank_order(a.rank)
-            .cmp(&rank_order(b.rank))
-            .then_with(|| a.key.cmp(&b.key))
-    });
-    rows.truncate(page_size);
-
-    Ok(ListResult {
-        list: rows
-            .iter()
-            .map(|record| record.to_json(with_value, with_vector))
-            .collect(),
-        page,
-        page_size,
-        total,
-    })
+    if deleted > 0 {
+        bump_generation(store, &collection.code)?;
+    }
+    Ok(deleted)
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn list_columns_skip_vector_when_not_requested() {
+    fn select_columns_skip_vector_when_not_requested() {
         assert!(!select_columns(false).contains("vector_hex"));
         assert!(select_columns(true).contains("vector_hex"));
     }

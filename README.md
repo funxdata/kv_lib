@@ -1,29 +1,28 @@
 # kv_lib
 
 Generic **key-value store with vector search** for Piksel / cyctron.
-Compiled as a Rust `cdylib` and exposed as `POST /kv_lib` + `FFI-Symbol: kv_*`.
+Compiled as a Rust `cdylib` and exposed as the `kv_collection`, `kv_embed`, `kv_search` C ABI symbols for other libraries.
 
 | Item | Value |
 | --- | --- |
-| Version | 0.1.0 |
+| Version | 0.1.5 |
 | Crate type | `cdylib` + `rlib` |
-| Artifact | `kv_lib.dll` / `libkv_lib.so` / `libkv_lib.dylib` |
+| Artifact | `kv_lib.dll` / `kv_lib.so` / `kv_lib.dylib` |
 | Storage | `database/kv.db` + `database/kv_<collection>_<n>.db` |
-| Internal dependency | `database.dll` (SQLite) |
+| Internal dependency | `rusqlite` (bundled SQLite) |
 | Vector runtime | `llama-cpp-2` + qwen3-embed (text → vector); `turbovec` (indexed search) |
 
 ## Features
 
 - Collections with per-collection `dim`, `model`, shard size and index threshold;
 - Records keyed by `collection + key`, with `value`, `value_type`, `text`, `meta`, `rank`, `version`;
-- `rank` is a business ordering field: lower values come first in `kv_list` / `kv_search`,
+- `rank` is a business ordering field: lower values come first among equal search scores,
   and `0` means unranked (sorted last);
 - `text_hash` / SHA-256 idempotency: unchanged text is skipped, changed text is re-embedded;
 - Sharded storage: a collection rolls to a new shard when the active file exceeds `shard_max_mb`;
 - Vector search: qwen3-embed (1024-dim, L2-normalized) + `turbovec` index cached per collection
   and invalidated by collection generation;
-- Built-in `prompt` collection seeded with base prompt / template / rules / limits;
-- 4 FFI symbols: `kv_collection`, `kv_record`, `kv_embed`, `kv_search`.
+- 3 FFI symbols: `kv_collection`, `kv_embed`, `kv_search`.
 
 ## Building
 
@@ -33,63 +32,65 @@ LIBCLANG_PATH="C:\Program Files\LLVM\bin" cargo build --release
 ```
 
 The default model is `./models/qwen3-embed/qwen3-embedding-0.6.gguf`; override it with
-`KV_EMBED_MODEL` when the model is installed elsewhere. `kv_put` with `text` and
+`KV_EMBED_MODEL` when the model is installed elsewhere. `KV_EMBED_THREADS` controls
+the embedding context pool (default `min(CPU cores, 4)`). `kv_embed` with `texts` and
 `kv_search` with `query` use qwen3-embed automatically.
 
 `turbovec` requires a dimension that is a positive multiple of 8. qwen3-embed uses 1024;
 collections with other dimensions fall back to the exact scan.
 
-`database.dll` is loaded lazily from `KV_DB_DLL` or `./libary/database.dll`
-(`database.so` on Linux).
+SQLite database files are opened directly by `rusqlite` under `KV_DB_DIR`
+(default `./database`).
 
 ## FFI
 
 | Symbol | `action` | Purpose |
 | --- | --- | --- |
-| `kv_collection` | `list`（默认）/ `put` / `delete` / `stats` | 集合列表、创建更新、删除与统计 |
-| `kv_record` | `list`（默认）/ `get` / `put` / `delete` | 记录读取、写入、删除与分页扫描 |
-| `kv_embed` | `embed`（默认）/ `rebuild` | 向量化；`rebuild` 用 `target` 指定 `index` / `shards` / `text_hash` |
-| `kv_search` | — | 按 `query` 文本或 `vector` 做相似度检索 |
+| `kv_collection` | `list`（默认）/ `stats` | 集合列表与统计 |
+| `kv_embed` | `embed`（默认）/ `rebuild` | 按 `id` 批量写入文本并向量化；`rebuild` 用 `target` 指定 `index` / `shards` / `text_hash` |
+| `kv_search` | — | 按 `query` 文本做相似度检索 |
+
+Collections and records are created/updated/deleted by internal code; the FFI exposes list/stats, embedding and search only.
 
 请求统一为 `{"action": "...", ...}`：
 
 ```json
 {"action":"list","page":1,"page_size":20}
-{"action":"put","code":"plugin","name":"插件能力","dim":1024}
-{"action":"delete","code":"plugin","hard":true}
 {"action":"stats","collection":"plugin"}
-{"action":"get","collection":"plugin","keys":["k1"],"with_vector":false}
+{"action":"embed","collection":"plugin","id":"uuid-1","texts":["文字内容1","文字内容2"]}
 {"action":"rebuild","collection":"plugin","target":"index","force":false}
 ```
 
 Request / response shapes are documented in
-[`sysinfo/sys/kv_lib/ffi.md`](https://github.com/funxdata/dytes_sys_operations/blob/main/sysinfo/sys/kv_lib/ffi.md)
+[`docs/ffi.md`](docs/ffi.md)
 and the storage design in
-[`sysinfo/sys/kv_lib/db.md`](https://github.com/funxdata/dytes_sys_operations/blob/main/sysinfo/sys/kv_lib/db.md).
+[`docs/db.md`](docs/db.md).
 
 ## Testing
+
+Markdown analysis reports are indexed in [`docs/reports.md`](docs/reports.md).
 
 ```bash
 cargo test
 ```
 
 The test suite uses an in-memory SQLite adapter (`TestDb`) and a deterministic `TestEmbedder`,
-so it needs neither `database.dll` nor a GGUF model. It covers schema seeding, collection
-lifecycle, record CRUD, prompt assembly, embedding / search, cache invalidation, version
+so it needs neither a running database service nor a GGUF model. It covers schema seeding, collection
+lifecycle, record CRUD, embedding / search, cache invalidation, version
 conflicts and rebuild actions.
 
-For an end-to-end FFI check, use the real `database.dll` and point `KV_DB_DLL` at it:
+For an end-to-end FFI check, point `KV_DB_DIR` at a writable directory:
 
 ```powershell
-$env:KV_DB_DLL = "D:\path\to\libary\database.dll"
+$env:KV_DB_DIR = "D:\path\to\database"
 ```
 
 ### Smoke timing
 
 `tests/smoke.rs` runs the full KV lifecycle (schema → collection → 1,000 writes →
 get → cold/warm search → vector repair → stats → rebuild → delete) with a 128-dim
-deterministic embedder. Each stage is timed and the report is written to
-`target/kv_smoke_timing.json`:
+deterministic embedder. Each stage is timed; raw JSON is written to
+`target/kv_smoke_timing.json`, Markdown analysis to `docs/kv_smoke_timing.md`:
 
 ```bash
 cargo test --test smoke -- --nocapture
@@ -108,14 +109,50 @@ KV_EMBED_MODEL="D:/codes/github/funxdata/sys/kv_lib/models/qwen3-embed/qwen3-emb
   cargo test --test qwen_smoke -- --ignored
 ```
 
-The report is written to `target/qwen_smoke_timing.json`.
+The raw report is written to `target/qwen_smoke_timing.json`; Markdown analysis is
+in `docs/qwen_smoke_timing.md`.
+
+### Qwen 5-record embed timing
+
+`tests/qwen_embed_5.rs` measures model load + context pool creation + parallel
+embedding + database write for 5 texts:
+
+```bash
+cargo test --test qwen_embed_5 -- --ignored --nocapture
+```
+
+The raw report is written to `target/qwen_embed_5_timing.json`; Markdown analysis is
+in `docs/qwen_embed_5_timing.md`.
+
+### Qwen 20-record embed timing
+
+`tests/qwen_embed_20.rs` measures the same path for 20 texts:
+
+```bash
+cargo test --test qwen_embed_20 -- --ignored --nocapture
+```
+
+The raw report is written to `target/qwen_embed_20_timing.json`; Markdown analysis is
+in `docs/qwen_embed_20_timing.md`.
+
+### Dataset benchmark
+
+`tests/search_dataset.rs` loads the 1000-document corpus, 100 relevant queries
+and 10 unrelated queries from `datasets/`. It uses a deterministic 1024-dim
+`hash-embed` so thresholds and timings are repeatable:
+
+```bash
+cargo test --test search_dataset -- --nocapture
+```
+
+The raw report is written to `target/search_dataset_report.json`; Markdown analysis
+is in `docs/search_dataset_report.md`.
 
 ## Storage layout
 
 ```text
 database/
 ├── kv.db                 # kv_collection / kv_shard
-├── kv_prompt_0.db        # prompt collection
 ├── kv_plugin_0.db        # plugin capability vectors
 ├── kv_skill_0.db         # skill vectors
 └── kv_material_0.db      # material content vectors

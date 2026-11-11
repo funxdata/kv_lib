@@ -2,12 +2,13 @@ mod common;
 
 use common::{TestDb, TestEmbedder};
 use kv_lib::Store;
-use kv_lib::prompt;
 use kv_lib::search::search;
 use kv_lib::store::{
     CollectionInput, PutItem, delete_collection, delete_records, get_records, list_collections,
-    list_records, put_collection, put_records, rebuild, stats,
+    list_shards, put_collection, put_records, rebuild, stats, upsert_texts,
 };
+use kv_lib::utils::db::SqliteDb;
+use kv_lib::utils::hex;
 use std::sync::Arc;
 
 fn store() -> Store {
@@ -38,7 +39,7 @@ fn item(key: &str, value: &str, text: &str) -> PutItem {
 }
 
 #[test]
-fn seeds_collections_and_prompt() {
+fn seeds_collections() {
     let store = store();
     let collections = list_collections(&store).expect("list collections");
     let codes: Vec<&str> = collections
@@ -46,17 +47,10 @@ fn seeds_collections_and_prompt() {
         .map(|info| info.collection.code.as_str())
         .collect();
     assert_eq!(codes, vec!["prompt", "plugin", "skill", "material"]);
-
-    let (base, template, rules, limits) = prompt::load_defaults(&store).expect("prompt defaults");
-    assert!(base.contains("有用的助手"));
-    assert!(template.contains("{{skills}}"));
-    assert_eq!(rules.len(), 4);
-    assert_eq!(limits.max_skills, 20);
-    assert_eq!(limits.max_system_chars, 6000);
 }
 
 #[test]
-fn put_get_list_delete_records() {
+fn put_get_delete_records() {
     let store = store();
     create_collection(&store, "demo", 0);
 
@@ -72,12 +66,8 @@ fn put_get_list_delete_records() {
 
     let fetched = get_records(&store, "demo", &["a".into(), "missing".into()], false).expect("get");
     assert_eq!(fetched.list.len(), 1);
+    assert_eq!(fetched.list[0]["has_vector"], true);
     assert_eq!(fetched.missing, vec!["missing"]);
-
-    let listed = list_records(&store, "demo", Some("a"), 1, 20, true, false).expect("list");
-    assert_eq!(listed.total, 1);
-    assert_eq!(listed.list[0]["key"], "a");
-    assert_eq!(listed.list[0]["value"], "alpha");
 
     let deleted = delete_records(&store, "demo", &["a".to_string()], false).expect("delete");
     assert_eq!(deleted.deleted, 1);
@@ -155,7 +145,7 @@ fn non_empty_collection_requires_hard_delete() {
     put_records(&store, "demo", &[item("a", "alpha", "alpha")]).expect("put");
 
     let err = delete_collection(&store, "demo", false).expect_err("must refuse");
-    assert_eq!(err.code, 400605);
+    assert_eq!(err.code, 400608);
     let (shards, records) = delete_collection(&store, "demo", true).expect("hard delete");
     assert_eq!(shards, 1);
     assert_eq!(records, 1);
@@ -185,7 +175,7 @@ fn stats_and_rebuild_cover_all_actions() {
         1
     );
     let err = rebuild(&store, "demo", "unknown", false).expect_err("bad action");
-    assert_eq!(err.code, 400603);
+    assert_eq!(err.code, 400102);
 }
 
 #[test]
@@ -236,6 +226,7 @@ fn validates_keys_values_and_vectors() {
 fn readonly_collection_rejects_writes() {
     let store = store();
     create_collection(&store, "demo", 0);
+    put_records(&store, "demo", &[item("a", "alpha", "alpha")]).expect("put");
     put_collection(
         &store,
         CollectionInput {
@@ -248,10 +239,13 @@ fn readonly_collection_rejects_writes() {
 
     let err = put_records(&store, "demo", &[item("a", "alpha", "alpha")]).expect_err("readonly");
     assert_eq!(err.code, 400605);
+    let err =
+        delete_records(&store, "demo", &["a".to_string()], false).expect_err("readonly delete");
+    assert_eq!(err.code, 400605);
 }
 
 #[test]
-fn rank_persists_and_orders_list_and_search() {
+fn rank_persists_and_orders_get_and_search() {
     let store = store();
     create_collection(&store, "ranked", 0);
     put_records(
@@ -291,18 +285,144 @@ fn rank_persists_and_orders_list_and_search() {
         .collect();
     assert_eq!(ranks, vec![2, 1, 0]);
 
-    let listed = list_records(&store, "ranked", None, 1, 10, false, false).expect("list ranked");
-    let listed_keys: Vec<&str> = listed
-        .list
-        .iter()
-        .map(|record| record["key"].as_str().expect("key"))
-        .collect();
-    assert_eq!(listed_keys, vec!["b", "a", "c"]);
-
     let query = store.embedder().embed("导出 PDF").expect("embed query");
     let hits = search(&store, "ranked", query, 3, -1.0, None).expect("search ranked");
     let hit_keys: Vec<&str> = hits.iter().map(|hit| hit.key.as_str()).collect();
     // 搜索结果优先按 score 降序，rank 只用于同分排序。
     assert_eq!(hit_keys, vec!["c", "b", "a"]);
     assert!(hits.windows(2).all(|pair| pair[0].score >= pair[1].score));
+}
+
+#[test]
+fn sqlite_db_adapter_initializes_schema() {
+    let dir = std::env::temp_dir().join(format!(
+        "kv_lib_sqlite_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let store = Store::new(
+        Arc::new(SqliteDb::new(&dir)),
+        Arc::new(TestEmbedder::new(4)),
+    );
+    let collections = list_collections(&store).expect("seed sqlite schema");
+    assert_eq!(collections.len(), 4);
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rejects_non_ascii_vector_hex() {
+    assert!(hex::decode("中aaaaa").is_err());
+}
+
+#[test]
+fn force_rewrites_and_text_hash_must_match() {
+    let store = store();
+    create_collection(&store, "demo", 0);
+    put_records(&store, "demo", &[item("a", "alpha", "alpha")]).expect("put");
+
+    let mut forced = item("a", "alpha", "alpha");
+    forced.force = true;
+    let result = put_records(&store, "demo", &[forced]).expect("force put");
+    assert_eq!(result.written, 1);
+    assert_eq!(result.skipped, 0);
+
+    let mut mismatched = item("a", "alpha", "alpha");
+    mismatched.text_hash = Some("not-the-hash".to_string());
+    let result = put_records(&store, "demo", &[mismatched]).expect("batch result");
+    assert_eq!(result.failed, 1);
+    assert_eq!(result.errors[0].code, 400102);
+}
+
+#[test]
+fn rejects_collection_model_mismatch_for_text_embedding() {
+    let store = store();
+    create_collection(&store, "demo", 0);
+    put_collection(
+        &store,
+        CollectionInput {
+            code: "demo".into(),
+            model: Some("other-model".into()),
+            ..Default::default()
+        },
+    )
+    .expect("update model");
+    let result = put_records(&store, "demo", &[item("a", "alpha", "alpha")]).expect("batch result");
+    assert_eq!(result.failed, 1);
+    assert_eq!(result.errors[0].code, 400604);
+}
+
+#[test]
+fn empty_put_does_not_create_a_shard() {
+    let store = store();
+    create_collection(&store, "demo", 0);
+    let result = put_records(&store, "demo", &[]).expect("empty put");
+    assert_eq!(result.written, 0);
+    assert!(
+        list_shards(&store, "demo", true)
+            .expect("list shards")
+            .is_empty()
+    );
+}
+
+#[test]
+fn upsert_texts_creates_collection_and_replaces_group() {
+    let store = store();
+    let first = upsert_texts(
+        &store,
+        "upserted",
+        "uuid-1",
+        &["alpha".to_string(), "beta".to_string()],
+    )
+    .expect("first upsert");
+    assert_eq!(first.deleted, 0);
+    assert_eq!(first.written, 2);
+    assert_eq!(first.failed, 0);
+
+    let collections = list_collections(&store).expect("list collections");
+    let created = collections
+        .iter()
+        .find(|info| info.collection.code == "upserted")
+        .expect("collection auto-created");
+    assert_eq!(created.collection.dim, 4);
+
+    let fetched = get_records(
+        &store,
+        "upserted",
+        &["uuid-1:0".to_string(), "uuid-1:1".to_string()],
+        false,
+    )
+    .expect("get group");
+    assert_eq!(fetched.list.len(), 2);
+
+    let second =
+        upsert_texts(&store, "upserted", "uuid-1", &["gamma".to_string()]).expect("replace group");
+    assert_eq!(second.deleted, 2);
+    assert_eq!(second.written, 1);
+
+    let old =
+        get_records(&store, "upserted", &["uuid-1:1".to_string()], false).expect("get old key");
+    assert_eq!(old.missing, vec!["uuid-1:1"]);
+
+    let current =
+        get_records(&store, "upserted", &["uuid-1:0".to_string()], false).expect("get new key");
+    assert_eq!(current.list[0]["value"], "gamma");
+
+    let query = store.embedder().embed("gamma").expect("embed query");
+    let hits = search(&store, "upserted", query, 1, 0.0, None).expect("search after upsert");
+    assert_eq!(hits[0].key, "uuid-1:0");
+
+    let invalid = upsert_texts(&store, "upserted", "bad:id", &["x".to_string()])
+        .expect_err("id with colon must be rejected");
+    assert_eq!(invalid.code, 400601);
+
+    let cleared = upsert_texts(&store, "upserted", "uuid-1", &[]).expect("clear group");
+    assert_eq!(cleared.deleted, 1);
+    assert_eq!(cleared.written, 0);
+    let gone =
+        get_records(&store, "upserted", &["uuid-1:0".to_string()], false).expect("get cleared key");
+    assert_eq!(gone.missing, vec!["uuid-1:0"]);
 }

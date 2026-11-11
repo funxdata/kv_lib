@@ -28,6 +28,11 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} 与 dytes.json 版本 ${version} 不一致" >&2
             exit 1
           fi
+          cargo_version=$(node -e "const fs=require('fs');const m=fs.readFileSync('Cargo.toml','utf8').match(/^version\\s*=\\s*\"([^\"]+)\"/m);process.stdout.write(m?m[1]:'')")
+          if [ "${cargo_version}" != "${version}" ]; then
+            echo "Cargo.toml 版本 ${cargo_version} 与 dytes.json 版本 ${version} 不一致" >&2
+            exit 1
+          fi
           platforms=$(node -e "const d=require('./dytes.json');const p=Object.keys(d['platform-exports']||{});process.stdout.write(JSON.stringify(p.length?p:['windows']))")
           if [ -f CMakeLists.txt ]; then
             build=cmake

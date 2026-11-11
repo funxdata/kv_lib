@@ -1,5 +1,5 @@
-use crate::error::Result;
-use crate::store::Store;
+use super::Store;
+use crate::utils::error::Result;
 
 pub const META_DB: &str = "kv";
 
@@ -71,14 +71,14 @@ pub fn records_table_sql() -> &'static str {
 pub fn migrate_schema(store: &Store) -> Result<()> {
     let rows = store.query(META_DB, "SELECT path FROM kv_shard")?;
     for row in rows {
-        let path = crate::db::as_string(&row, "path");
+        let path = crate::utils::db::as_string(&row, "path");
         if path.is_empty() {
             continue;
         }
         let columns = store.query(&path, "PRAGMA table_info(kv_record)")?;
         let has_rank = columns
             .iter()
-            .any(|column| crate::db::as_string(column, "name") == "rank");
+            .any(|column| crate::utils::db::as_string(column, "name") == "rank");
         if !has_rank {
             store.execute(
                 &path,

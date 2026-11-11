@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config clang libclang-dev
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run tests
+        run: cargo test
+
+  version:
+    name: Check version sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Cargo.toml and dytes.json versions
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const cargo = fs.readFileSync('Cargo.toml', 'utf8').match(/^version\s*=\s*"([^"]+)"/m);
+          if (!cargo) {
+            console.error('Cargo.toml version not found');
+            process.exit(1);
+          }
+          const dytes = JSON.parse(fs.readFileSync('dytes.json', 'utf8')).version;
+          if (cargo[1] !== dytes) {
+            console.error(`version mismatch: Cargo.toml=${cargo[1]}, dytes.json=${dytes}`);
+            process.exit(1);
+          }
+          console.log(`version ok: ${dytes}`);
+          NODE

@@ -1,7 +1,7 @@
 {
   "name": "kv_lib",
   "uuid": "d7921984-9020-4006-a356-a0c74578e4ac",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "generic key-value store with vector search",
   "keywords": [
     "kv",
@@ -14,9 +14,6 @@
   "author": "funxdata",
   "type": "sys",
   "license": "MIT",
-  "dependencies-sys": {
-    "database": "1.0.3"
-  },
   "dependencies-model": {
     "qwen3-embed": "1.0.0"
   },

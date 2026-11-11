@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// SQLite-backed Db used only by tests. It mirrors the JSON row shape of
-/// database.dll closely enough to exercise the production store code.
+/// SQLite adapter used only by tests. It mirrors the production `SqliteDb`
+/// row shape closely enough to exercise the store code.
 pub struct TestDb {
     connections: Mutex<HashMap<String, Connection>>,
 }

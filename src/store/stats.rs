@@ -1,9 +1,9 @@
-use crate::db::{as_i64, as_string, quote};
-use crate::error::{KvError, Result};
-use crate::store::Store;
-use crate::store::collection::{CollectionInfo, get_collection, list_collections};
-use crate::store::record::validate_key;
-use crate::store::shard::{list_shards, refresh_shard};
+use super::Store;
+use super::collection::{CollectionInfo, get_collection, list_collections};
+use super::record::validate_key;
+use super::shard::{list_all_shards, list_shards, refresh_shard};
+use crate::utils::db::{as_i64, as_string, quote};
+use crate::utils::error::{KvError, Result};
 use crate::utils::text_hash::sha256_hex;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -28,11 +28,14 @@ pub fn stats(store: &Store, collection: Option<&str>) -> Result<Value> {
     let mut total_size = 0i64;
     let mut cached = 0usize;
     let mut stale = 0usize;
+    let all_shards = list_all_shards(store)?;
 
     for info in infos {
-        let shards = list_shards(store, &info.collection.code, true)?;
         let mut vectors = 0i64;
-        for shard in &shards {
+        for shard in all_shards
+            .iter()
+            .filter(|shard| shard.collection == info.collection.code)
+        {
             if shard.state == 2 {
                 continue;
             }
@@ -134,7 +137,7 @@ pub fn rebuild(store: &Store, collection_code: &str, action: &str, force: bool) 
             }
         }
         _ => {
-            return Err(KvError::invalid_search(
+            return Err(KvError::bad_request(
                 "action must be index, shards or text_hash",
             ));
         }

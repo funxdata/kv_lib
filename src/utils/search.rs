@@ -1,15 +1,20 @@
-use crate::db::{as_i64, as_optional_string, as_string, in_list};
-use crate::error::{KvError, Result};
 use crate::store::{Collection, Store, get_collection, list_shards, rank_order};
+use crate::utils::db::{as_i64, as_optional_string, as_string, in_list};
+use crate::utils::error::{KvError, Result};
 use crate::utils::hex;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_TOP_K: usize = 5;
 const MAX_TOP_K: usize = 100;
 const MAX_CANDIDATES: usize = 500;
-const SCAN_PAGE: usize = 5;
+const SCAN_BYTES: usize = 48 * 1024;
 const TURBO_BIT_WIDTH: usize = 4;
+
+fn scan_page_size(dim: i64) -> usize {
+    let row_bytes = (dim.max(1) as usize).saturating_mul(8).saturating_add(256);
+    (SCAN_BYTES / row_bytes).clamp(1, 200)
+}
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -30,6 +35,7 @@ struct Cached {
 #[derive(Default)]
 pub struct IndexCache {
     entries: Mutex<HashMap<String, Cached>>,
+    build_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl IndexCache {
@@ -43,13 +49,6 @@ impl IndexCache {
         self.clear(collection);
     }
 
-    pub fn cached_count(&self) -> usize {
-        self.entries
-            .lock()
-            .map(|entries| entries.len())
-            .unwrap_or(0)
-    }
-
     pub fn is_cached(&self, collection: &str, generation: i64) -> bool {
         self.entries
             .lock()
@@ -57,7 +56,7 @@ impl IndexCache {
             .and_then(|entries| {
                 entries
                     .get(collection)
-                    .map(|cached| cached.generation == generation)
+                    .map(|cached| cached.generation == generation && cached.index.is_some())
             })
             .unwrap_or(false)
     }
@@ -69,6 +68,34 @@ impl IndexCache {
     }
 
     fn get_or_build(&self, store: &Store, collection: &Collection) -> Result<()> {
+        {
+            let entries = self
+                .entries
+                .lock()
+                .map_err(|_| KvError::index("index cache lock poisoned"))?;
+            if let Some(cached) = entries.get(&collection.code) {
+                if cached.generation == collection.generation {
+                    return Ok(());
+                }
+            }
+        }
+
+        // Serialize builds per collection so concurrent searches cannot build
+        // the same index twice or insert an older generation over a newer one.
+        let build_lock = {
+            let mut locks = self
+                .build_locks
+                .lock()
+                .map_err(|_| KvError::index("index build lock poisoned"))?;
+            locks
+                .entry(collection.code.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _build_guard = build_lock
+            .lock()
+            .map_err(|_| KvError::index("index build lock poisoned"))?;
+
         {
             let entries = self
                 .entries
@@ -111,6 +138,12 @@ impl IndexCache {
             .entries
             .lock()
             .map_err(|_| KvError::index("index cache lock poisoned"))?;
+        if entries
+            .get(&collection.code)
+            .is_some_and(|cached| cached.generation > collection.generation)
+        {
+            return Ok(());
+        }
         entries.insert(collection.code.clone(), cached);
         Ok(())
     }
@@ -132,11 +165,12 @@ impl IndexCache {
             )));
         }
         let top_k = normalize_top_k(top_k);
-        let rows = estimate_rows(store, collection);
-        if rows == 0 {
-            return Ok(Vec::new());
+        if candidates.is_some() {
+            // The exact scan applies the candidate limit and SQL filter; using
+            // it for candidate queries keeps both search paths consistent.
+            return exact_scan(store, collection, query, top_k, min_score, candidates);
         }
-
+        let rows = estimate_rows(store, collection);
         if collection.index_min_rows <= rows as i64 {
             if self.get_or_build(store, collection).is_ok() {
                 if let Ok(entries) = self.entries.lock() {
@@ -240,6 +274,7 @@ fn exact_scan(
         .unwrap_or_default();
 
     let mut best: HashMap<String, (f32, i64)> = HashMap::new();
+    let page_size = scan_page_size(collection.dim);
     for shard in list_shards(store, &collection.code, false)? {
         let mut offset = 0usize;
         loop {
@@ -248,7 +283,7 @@ fn exact_scan(
                 &format!(
                     "SELECT key, dim, rank, hex(vector) AS vector_hex FROM kv_record
                      WHERE vector IS NOT NULL{candidate_sql}
-                     ORDER BY id LIMIT {SCAN_PAGE} OFFSET {offset}"
+                     ORDER BY id LIMIT {page_size} OFFSET {offset}"
                 ),
             )?;
             let count = rows.len();
@@ -279,7 +314,7 @@ fn exact_scan(
                 }
             }
             offset += count;
-            if count < SCAN_PAGE {
+            if count < page_size {
                 break;
             }
         }
@@ -298,6 +333,7 @@ fn load_all(store: &Store, collection: &Collection) -> Result<(Vec<String>, Vec<
     let mut keys = Vec::new();
     let mut ranks = Vec::new();
     let mut vectors = Vec::new();
+    let page_size = scan_page_size(collection.dim);
     for shard in list_shards(store, &collection.code, false)? {
         let mut offset = 0usize;
         loop {
@@ -305,7 +341,7 @@ fn load_all(store: &Store, collection: &Collection) -> Result<(Vec<String>, Vec<
                 &shard.path,
                 &format!(
                     "SELECT key, dim, rank, hex(vector) AS vector_hex FROM kv_record
-                     WHERE vector IS NOT NULL ORDER BY id LIMIT {SCAN_PAGE} OFFSET {offset}"
+                     WHERE vector IS NOT NULL ORDER BY id LIMIT {page_size} OFFSET {offset}"
                 ),
             )?;
             let count = rows.len();
@@ -328,7 +364,7 @@ fn load_all(store: &Store, collection: &Collection) -> Result<(Vec<String>, Vec<
                 vectors.extend_from_slice(&vector);
             }
             offset += count;
-            if count < SCAN_PAGE {
+            if count < page_size {
                 break;
             }
         }
@@ -390,7 +426,6 @@ pub fn search(
     )
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,11 +433,26 @@ mod tests {
     #[test]
     fn sorts_hits_by_score_descending() {
         let mut hits = vec![
-            SearchHit { key: "low".into(), score: 0.48, rank: 1 },
-            SearchHit { key: "high".into(), score: 0.59, rank: 55 },
-            SearchHit { key: "mid".into(), score: 0.50, rank: 28 },
+            SearchHit {
+                key: "low".into(),
+                score: 0.48,
+                rank: 1,
+            },
+            SearchHit {
+                key: "high".into(),
+                score: 0.59,
+                rank: 55,
+            },
+            SearchHit {
+                key: "mid".into(),
+                score: 0.50,
+                rank: 28,
+            },
         ];
         sort_hits(&mut hits);
-        assert_eq!(hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(), vec!["high", "mid", "low"]);
+        assert_eq!(
+            hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
+            vec!["high", "mid", "low"]
+        );
     }
 }

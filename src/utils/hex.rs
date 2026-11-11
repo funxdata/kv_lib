@@ -1,4 +1,4 @@
-use crate::error::{KvError, Result};
+use crate::utils::error::{KvError, Result};
 
 pub fn encode(vector: &[f32]) -> String {
     let mut out = String::with_capacity(vector.len() * 8);
@@ -14,6 +14,9 @@ pub fn decode(text: &str) -> Result<Vec<f32>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(Vec::new());
+    }
+    if !text.is_ascii() {
+        return Err(KvError::invalid_vector("vector hex must be ASCII"));
     }
     if text.len() % 8 != 0 {
         return Err(KvError::invalid_vector(format!(

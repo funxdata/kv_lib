@@ -1,8 +1,8 @@
-use crate::db::{as_i64, as_string, quote};
-use crate::error::{KvError, Result};
-use crate::store::Store;
-use crate::store::collection::Collection;
-use crate::store::schema::{META_DB, records_table_sql};
+use super::Store;
+use super::collection::Collection;
+use super::schema::{META_DB, records_table_sql};
+use crate::utils::db::{as_i64, as_string, quote};
+use crate::utils::error::{KvError, Result};
 
 #[derive(Debug, Clone)]
 pub struct Shard {
@@ -43,6 +43,15 @@ pub fn list_shards(store: &Store, collection: &str, include_broken: bool) -> Res
             quote(collection),
             filter
         ),
+    )?;
+    Ok(rows.iter().map(Shard::from_row).collect())
+}
+
+pub fn list_all_shards(store: &Store) -> Result<Vec<Shard>> {
+    let rows = store.query(
+        META_DB,
+        "SELECT id, collection, shard_no, path, row_count, size_bytes, state
+         FROM kv_shard ORDER BY collection, shard_no",
     )?;
     Ok(rows.iter().map(Shard::from_row).collect())
 }
@@ -99,7 +108,7 @@ fn create_shard(store: &Store, collection: &Collection, shard_no: i64) -> Result
             &path,
             "CREATE INDEX IF NOT EXISTS idx_kv_record_ver ON kv_record(version)",
         )?;
-        // PRAGMAs are best-effort: database.dll opens a fresh connection per call.
+        // PRAGMAs are best-effort; the connection is cached per database name.
         let _ = store.query(&path, "PRAGMA journal_mode=WAL");
         let _ = store.query(&path, "PRAGMA synchronous=NORMAL");
         let _ = store.query(&path, "PRAGMA auto_vacuum=INCREMENTAL");
@@ -207,9 +216,19 @@ pub fn maybe_seal(store: &Store, collection: &Collection) -> Result<()> {
     Ok(())
 }
 
-pub fn drop_shard_file(path: &str) {
+pub fn drop_shard_file(path: &str) -> Result<()> {
     let base = format!("./database/{path}.db");
     for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{base}{suffix}"));
+        let file = format!("{base}{suffix}");
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(KvError::shard(format!(
+                    "failed to remove shard file {file}: {err}"
+                )));
+            }
+        }
     }
+    Ok(())
 }

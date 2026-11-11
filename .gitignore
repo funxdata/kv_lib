@@ -31,5 +31,5 @@ rustc-ice-*.txt
 # qwen3-embed GGUF is installed by dytes as a model package
 /models/
 
-# 本地数据集（不入库）
-datasets/
+# 本地大数据集（不入库）
+datasets/multiturn_chat.json

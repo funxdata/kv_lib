@@ -1,8 +1,8 @@
-use crate::db::{as_i64, as_string, quote};
-use crate::error::{KvError, Result};
-use crate::store::Store;
-use crate::store::schema::META_DB;
-use crate::store::shard::{drop_shard_file, list_shards};
+use super::Store;
+use super::schema::META_DB;
+use super::shard::{drop_shard_file, list_shards};
+use crate::utils::db::{as_i64, as_string, quote};
+use crate::utils::error::{KvError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -272,7 +272,7 @@ pub fn put_collection(store: &Store, input: CollectionInput) -> Result<(Collecti
 }
 
 pub fn delete_collection(store: &Store, code: &str, hard: bool) -> Result<(i64, i64)> {
-    let collection = get_collection(store, code).map_err(|_| KvError::not_found(code))?;
+    let collection = get_collection(store, code)?;
     let shards = list_shards(store, &collection.code, true)?;
     let mut records = 0i64;
     for shard in &shards {
@@ -283,14 +283,11 @@ pub fn delete_collection(store: &Store, code: &str, hard: bool) -> Result<(i64, 
             .unwrap_or(shard.row_count);
     }
     if records > 0 && !hard {
-        return Err(KvError::new(
-            400605,
-            "collection is not empty; pass hard=true to delete it",
-        ));
+        return Err(KvError::collection_not_empty(&collection.code));
     }
 
     for shard in &shards {
-        drop_shard_file(&shard.path);
+        drop_shard_file(&shard.path)?;
         store.execute(
             META_DB,
             &format!("DELETE FROM kv_shard WHERE id = {}", shard.id),
