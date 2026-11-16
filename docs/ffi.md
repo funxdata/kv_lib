@@ -1,6 +1,6 @@
 # kv_lib 对外接口
 
-> 基于当前代码（版本 `0.1.5`）整理，整理日期 2026-11-11。
+> 基于当前代码（版本 `0.1.5`）整理，整理日期 2026-11-16。
 > 数据结构见 [`db.md`](db.md)，整体实现见 [`design.md`](design.md)。
 
 ## 1. 调用约定
@@ -11,13 +11,14 @@ Rust 实际导出的 C ABI 符号：
 
 | 符号 | 用途 |
 | --- | --- |
-| `kv_collection` | 集合列表、统计 |
+| `kv_collection` | 集合列表、统计、创建 / 更新 |
 | `kv_embed` | 文本组写入与向量化、重建索引/统计/哈希 |
+| `kv_record` | 记录 CRUD：`put` / `list` / `delete` / `get` |
 | `kv_search` | 按 `query` 文本检索 |
 
 符号均以 `kv_` 开头；该库是底层搜索库，由其它库通过 C ABI 直接调用，不提供 HTTP 路由。
 
-当前版本不导出记录 CRUD 入口；`kv_record` 由内部流程或宿主直接写入维护。
+记录 CRUD 通过 `kv_record` 提供给宿主；`kv_embed` 仍用于按 `id` 的文本组 upsert 与重建。
 
 ### 1.2 C 签名
 
@@ -52,8 +53,9 @@ int kv_xxx(const char *json_in, char *json_out);
 
 | 符号 | `action` 默认值 | 可用 action |
 | --- | --- | --- |
-| `kv_collection` | `list` | `list` / `stats` |
+| `kv_collection` | `list` | `list` / `put` / `stats` |
 | `kv_embed` | `embed` | `embed` / `rebuild` |
+| `kv_record` | `list` | `put` / `list` / `delete` / `get` |
 | `kv_search` | 无 `action` | 总是执行检索 |
 
 未知 action 返回 `400102`。
@@ -79,7 +81,7 @@ int kv_xxx(const char *json_in, char *json_out);
 
 ## 3. 集合接口 `kv_collection`
 
-集合的创建、更新、删除由内部代码维护，不通过 FFI 暴露；本接口只提供列表和统计。
+集合的创建 / 更新通过 `put` 提供；删除仍由内部代码维护。本接口同时提供列表和统计。
 
 ### 3.1 `list`
 
@@ -165,6 +167,40 @@ int kv_xxx(const char *json_in, char *json_out);
 - `fresh`：索引缓存命中；
 - `stale`：有数据但当前 generation 未缓存；
 - `none`：没有可用索引数据。
+
+### 3.3 `put`
+
+请求：
+
+```json
+{
+  "action": "put",
+  "code": "chat_think",
+  "name": "聊天思考",
+  "description": "think 阶段检索词与技能",
+  "dim": 1024,
+  "model": "qwen3-embed",
+  "shard_max_mb": 16,
+  "index_min_rows": 0,
+  "state": 0,
+  "sort": 10
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `code` | 是 | 集合编码 |
+| `name` / `description` | 否 | 缺省保留原值；新建时 `name` 默认为 `code` |
+| `dim` / `model` | 否 | 新建时默认 `1024` / `qwen3-embed`；已有集合改变 `dim` 且含记录时拒绝 |
+| `shard_max_mb` / `index_min_rows` / `state` / `sort` | 否 | 缺省保留原值或默认值 |
+
+响应：
+
+```json
+{ "collection": { "code": "chat_think", "name": "聊天思考", "dim": 1024 }, "created": true }
+```
+
+已存在时只更新传入字段，`created` 为 `false`。
 
 ## 4. 向量化接口 `kv_embed`
 
@@ -307,3 +343,128 @@ int kv_xxx(const char *json_in, char *json_out);
 - `embed` 的删除与写入非事务，写入失败时会丢失该 id 的旧组。
 
 完整问题列表见 [`../issues/README.md`](../issues/README.md)。
+
+## 9. 记录接口 `kv_record`
+
+宿主通过该接口维护 `kv_record`（`key` / `value` / `text` / `meta` / `rank`），与
+`kv_embed` 的 `{id}:{index}` 文本组共用分片；`UNIQUE(key)` 仍是分片内约束。
+
+### 9.1 `put`
+
+请求：
+
+```json
+{
+  "action": "put",
+  "collection": "chat_think",
+  "items": [
+    {
+      "key": "uuid:prompt:greeting",
+      "value": "问候|你好",
+      "text": "问候|你好",
+      "meta": { "plugin_uuid": "uuid", "plugin_name": "think_base_call", "kind": "prompt" },
+      "rank": 1,
+      "force": false
+    }
+  ]
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `key` | 是 | 记录键；1..=128 字节 |
+| `value` / `value_type` | 否 | `value_type` 为 `text` 或 `json`，默认 `text` |
+| `text` / `text_hash` | 否 | `text` 非空时计算哈希并按集合模型向量化 |
+| `meta` | 否 | JSON 对象，序列化后 ≤8 KiB |
+| `rank` | 否 | 业务排序，正数升序，`0` 视为未排名 |
+| `force` | 否 | `true` 时即使文本未变也重新嵌入 |
+| `if_version` | 否 | 乐观锁；与现有版本不一致时该条失败 |
+
+响应：
+
+```json
+{ "written": 1, "skipped": 0, "failed": 0, "errors": [], "model": "qwen3-embed", "dim": 1024 }
+```
+
+嵌入失败时记录可能以无向量状态写入，`errors` 会列出对应 key。
+
+### 9.2 `list`
+
+请求：
+
+```json
+{
+  "action": "list",
+  "collection": "chat_think",
+  "prefix": "uuid:prompt:",
+  "page": 1,
+  "page_size": 100,
+  "with_value": true
+}
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `collection` | — | 必填 |
+| `prefix` | 空 | 按 `key` 前缀过滤；空表示全部 |
+| `page` / `page_size` | 1 / 20 | `page_size` 限制 1..=100 |
+| `with_value` | true | 是否返回 `value` / `meta` |
+
+响应：
+
+```json
+{
+  "list": [
+    {
+      "key": "uuid:prompt:greeting",
+      "value": "问候|你好",
+      "value_type": "text",
+      "version": 1,
+      "rank": 1,
+      "dim": 1024,
+      "has_vector": true,
+      "text_hash": "...",
+      "created_at": "...",
+      "updated_at": "...",
+      "meta": {}
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 100
+}
+```
+
+### 9.3 `delete`
+
+请求：
+
+```json
+{ "action": "delete", "collection": "chat_think", "keys": ["uuid:prompt:greeting"] }
+```
+
+响应：
+
+```json
+{ "deleted": 1, "requested": 1, "missing": [] }
+```
+
+### 9.4 `get`
+
+请求：
+
+```json
+{ "action": "get", "collection": "chat_think", "keys": ["uuid:prompt:greeting"], "with_vector": false }
+```
+
+响应：
+
+```json
+{ "list": [{ "key": "uuid:prompt:greeting", "value": "问候|你好", "meta": {} }], "missing": [] }
+```
+
+### 9.5 限制
+
+- 单批 ≤500 条；`page_size` 1..=100；
+- `meta` ≤8 KiB；`value` ≤256 KiB；`text` ≤64 KiB；
+- 输出缓冲区 64 KiB（`kv_search` 为 1 MiB）。

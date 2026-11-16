@@ -22,7 +22,7 @@ Compiled as a Rust `cdylib` and exposed as the `kv_collection`, `kv_embed`, `kv_
 - Sharded storage: a collection rolls to a new shard when the active file exceeds `shard_max_mb`;
 - Vector search: qwen3-embed (1024-dim, L2-normalized) + `turbovec` index cached per collection
   and invalidated by collection generation;
-- 3 FFI symbols: `kv_collection`, `kv_embed`, `kv_search`.
+- 4 FFI symbols: `kv_collection`, `kv_embed`, `kv_record`, `kv_search`.
 
 ## Building
 
@@ -46,11 +46,13 @@ SQLite database files are opened directly by `rusqlite` under `KV_DB_DIR`
 
 | Symbol | `action` | Purpose |
 | --- | --- | --- |
-| `kv_collection` | `list`（默认）/ `stats` | 集合列表与统计 |
+| `kv_collection` | `list`（默认）/ `put` / `stats` | 集合列表、创建 / 更新与统计 |
 | `kv_embed` | `embed`（默认）/ `rebuild` | 按 `id` 批量写入文本并向量化；`rebuild` 用 `target` 指定 `index` / `shards` / `text_hash` |
+| `kv_record` | `list`（默认）/ `put` / `delete` / `get` | 宿主维护记录（`key` / `value` / `text` / `meta` / `rank`） |
 | `kv_search` | — | 按 `query` 文本做相似度检索 |
 
-Collections and records are created/updated/deleted by internal code; the FFI exposes list/stats, embedding and search only.
+集合通过 `kv_collection` 的 `put` 创建 / 更新；记录 CRUD 通过 `kv_record` 提供给宿主；
+`kv_embed` 仍用于按 `id` 的文本组 upsert 与重建。
 
 请求统一为 `{"action": "...", ...}`：
 
@@ -59,6 +61,7 @@ Collections and records are created/updated/deleted by internal code; the FFI ex
 {"action":"stats","collection":"plugin"}
 {"action":"embed","collection":"plugin","id":"uuid-1","texts":["文字内容1","文字内容2"]}
 {"action":"rebuild","collection":"plugin","target":"index","force":false}
+{"action":"put","collection":"chat_think","items":[{"key":"uuid:prompt:greeting","value":"问候|你好","text":"问候|你好","meta":{},"rank":1}]}
 ```
 
 Request / response shapes are documented in

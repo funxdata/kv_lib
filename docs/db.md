@@ -119,8 +119,8 @@ Collection (kv_collection)
 
 ### 3.1 `kv_record`
 
-> 当前版本不导出记录 CRUD FFI；`kv_record` 由内部流程或宿主直接写入维护。
-> 文本组 upsert 使用的 key 约定为 `{id}:{index}`；替换同一个 `id` 时按 `{id}:` 前缀删除旧记录。
+> 记录 CRUD 通过 `kv_record` 提供给宿主；文本组 upsert 使用 `{id}:{index}` 约定，
+> 替换同一个 `id` 时按 `{id}:` 前缀删除旧记录。
 
 | 列 | 类型 | 默认值 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |

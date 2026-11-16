@@ -13,8 +13,8 @@ pub use collection::{
 pub use embed::{EmbedResult, UpsertResult, embed_records, upsert_texts};
 pub(crate) use record::rank_order;
 pub use record::{
-    DeleteResult, GetResult, ItemError, PutItem, PutResult, Record, delete_records, get_records,
-    put_records,
+    DeleteResult, GetResult, ItemError, ListResult, PutItem, PutResult, Record, delete_records,
+    get_records, list_records, put_records,
 };
 pub use shard::{
     Shard, active_shard, ensure_active_shard, list_all_shards, list_shards, refresh_shard,

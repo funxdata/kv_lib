@@ -374,7 +374,7 @@ Rust 导出的实际符号为：
 - `kv_embed`
 - `kv_search`
 
-README 中简写为 `kv_*`；该库是底层搜索库，由其它库通过 C ABI 直接调用，不提供 HTTP 路由。当前版本不导出记录 CRUD 入口；`store::record` 作为内部存储层保留。
+README 中简写为 `kv_*`；该库是底层搜索库，由其它库通过 C ABI 直接调用，不提供 HTTP 路由。记录 CRUD 由 `kv_record` 暴露给宿主；`store::record` 同时作为内部存储层保留。
 
 C 签名：
 

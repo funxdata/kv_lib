@@ -687,6 +687,64 @@ pub fn delete_prefix(store: &Store, collection_code: &str, prefix: &str) -> Resu
     Ok(deleted)
 }
 
+/// 按前缀列出记录，支持分页；`with_value=true` 时返回 `value` 与 `meta`。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListResult {
+    pub list: Vec<Value>,
+    pub total: usize,
+    pub page: usize,
+    pub page_size: usize,
+}
+
+pub fn list_records(
+    store: &Store,
+    collection_code: &str,
+    prefix: &str,
+    page: usize,
+    page_size: usize,
+    with_value: bool,
+) -> Result<ListResult> {
+    store.ensure_schema()?;
+    let collection = get_collection(store, collection_code)?;
+    let page = page.max(1);
+    let page_size = page_size.clamp(1, 100);
+    let condition = if prefix.is_empty() {
+        "1 = 1".to_string()
+    } else {
+        format!("substr(key, 1, {}) = {}", prefix.len(), quote(prefix))
+    };
+
+    let mut records = Vec::new();
+    for shard in list_shards(store, &collection.code, false)? {
+        let rows = store.query(
+            &shard.path,
+            &format!(
+                "SELECT {} FROM kv_record WHERE {condition} ORDER BY key",
+                select_columns(false)
+            ),
+        )?;
+        for row in &rows {
+            records.push(record_from_row(row)?);
+        }
+    }
+    records.sort_by(|left, right| left.key.cmp(&right.key));
+
+    let total = records.len();
+    let list = records
+        .into_iter()
+        .skip((page - 1) * page_size)
+        .take(page_size)
+        .map(|record| record.to_json(with_value, false))
+        .collect();
+
+    Ok(ListResult {
+        list,
+        total,
+        page,
+        page_size,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

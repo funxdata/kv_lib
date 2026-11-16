@@ -1,5 +1,5 @@
-use super::handler::{handle, parse};
-use crate::store::{list_collections, stats};
+use super::handler::{from_value, handle, parse};
+use crate::store::{list_collections, put_collection, stats, CollectionInput};
 use crate::utils::error::KvError;
 use serde_json::{Value, json};
 use std::ffi::c_char;
@@ -15,9 +15,15 @@ pub extern "C" fn kv_collection(json_in: *const c_char, json_out: *mut c_char) -
         let action = request
             .get("action")
             .and_then(Value::as_str)
-            .unwrap_or("list");
+            .unwrap_or("list")
+            .to_string();
 
-        match action {
+        match action.as_str() {
+            "put" => {
+                let input: CollectionInput = from_value(request)?;
+                let (collection, created) = put_collection(store, input)?;
+                Ok(json!({ "collection": collection, "created": created }))
+            }
             "list" => {
                 let page = request
                     .get("page")
