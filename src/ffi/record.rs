@@ -1,9 +1,7 @@
 //! 记录读写：供宿主库维护键值记录（key / value / text / meta / rank）。
 
 use super::handler::{from_value, handle, parse};
-use crate::store::{
-    delete_records, get_records, list_records, put_records, PutItem,
-};
+use crate::store::{PutItem, delete_records, get_records, list_records, put_records};
 use crate::utils::error::{KvError, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -99,14 +97,8 @@ pub extern "C" fn kv_record(json_in: *const c_char, json_out: *mut c_char) -> c_
             }
             "list" => {
                 let collection = collection_arg(&request)?;
-                let prefix = request
-                    .get("prefix")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let page = request
-                    .get("page")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1) as usize;
+                let prefix = request.get("prefix").and_then(Value::as_str).unwrap_or("");
+                let page = request.get("page").and_then(Value::as_u64).unwrap_or(1) as usize;
                 let page_size = request
                     .get("page_size")
                     .and_then(Value::as_u64)
@@ -115,14 +107,7 @@ pub extern "C" fn kv_record(json_in: *const c_char, json_out: *mut c_char) -> c_
                     .get("with_value")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let result = list_records(
-                    store,
-                    &collection,
-                    prefix,
-                    page,
-                    page_size,
-                    with_value,
-                )?;
+                let result = list_records(store, &collection, prefix, page, page_size, with_value)?;
                 Ok(serde_json::to_value(result).unwrap_or(Value::Null))
             }
             "delete" => {

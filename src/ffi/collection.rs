@@ -1,5 +1,5 @@
 use super::handler::{from_value, handle, parse};
-use crate::store::{list_collections, put_collection, stats, CollectionInput};
+use crate::store::{CollectionInput, list_collections, put_collection, stats};
 use crate::utils::error::KvError;
 use serde_json::{Value, json};
 use std::ffi::c_char;
