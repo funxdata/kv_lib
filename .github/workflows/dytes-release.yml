@@ -117,7 +117,7 @@ jobs:
           bin_dir="${RUNNER_TEMP}/dytes-bin"
           mkdir -p "${bin_dir}"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-            "https://github.com/dytescn/dytes/releases/download/v0.3.1/${asset}" \
+            "https://github.com/dytescn/dytes/releases/download/v0.3.2/${asset}" \
             -o "${bin_dir}/${bin}"
           chmod +x "${bin_dir}/${bin}"
           "${bin_dir}/${bin}" --version
