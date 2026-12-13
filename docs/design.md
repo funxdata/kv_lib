@@ -585,4 +585,4 @@ $env:KV_DB_DIR = "D:\path\to\database"
 - 校验 tag 版本与 `dytes.json` 的 `version` 一致；
 - 根据 `dytes.json` 的 `platform-exports` 生成平台矩阵；
 - 根据仓库文件选择 `cargo` / `cmake` / `deno` 构建方式（当前为 `cargo`）；
-- 在对应平台执行 `cargo build --release`，再通过 `dytescn/dytes@v0.1.12` 发布产物。
+- 在对应平台执行 `cargo build --release`，再通过 `dytes@v0.3.1` 发布产物。
