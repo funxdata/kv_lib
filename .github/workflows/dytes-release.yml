@@ -57,7 +57,7 @@ jobs:
       max-parallel: 1
       matrix:
         platform: ${{ fromJson(needs.prepare.outputs.platforms) }}
-    runs-on: ${{ matrix.platform == 'windows_x64' && 'windows-latest' || matrix.platform == 'linux_x64' && 'ubuntu-22.04' || matrix.platform == 'linux_arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'macos_x64' && 'macos-15-intel' || matrix.platform == 'macos_arm64' && 'macos-15' || 'ubuntu-22.04' }}
+    runs-on: ${{ matrix.platform == 'windows_x64' && 'windows-latest' || matrix.platform == 'linux_x64' && 'ubuntu-22.04' || matrix.platform == 'linux_arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'macos_x64' && 'macos-15-intel' || matrix.platform == 'macos_arm64' && 'macos-15-intel' || 'ubuntu-22.04' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,6 +66,11 @@ jobs:
       - name: Setup Rust
         if: needs.prepare.outputs.build == 'cargo'
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS ARM64 target
+        if: needs.prepare.outputs.build == 'cargo' && matrix.platform == 'macos_arm64'
+        shell: bash
+        run: rustup target add aarch64-apple-darwin
 
       - name: Install Cargo build dependencies (Unix)
         if: needs.prepare.outputs.build == 'cargo' && matrix.platform != 'windows_x64'
@@ -103,7 +108,18 @@ jobs:
       - name: Build (cargo)
         if: needs.prepare.outputs.build == 'cargo'
         shell: bash
-        run: cargo build --release
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.platform }}" = "macos_arm64" ]; then
+            # macos-15 arm64 runner 容量受限，改在 macos-15-intel 上交叉编译 arm64 产物。
+            export MACOSX_DEPLOYMENT_TARGET="${{ MACOSX_DEPLOYMENT_TARGET:-11.0 }}"
+            export CMAKE_OSX_ARCHITECTURES=arm64
+            cargo build --release --target aarch64-apple-darwin
+            mkdir -p target/release
+            cp target/aarch64-apple-darwin/release/libkv_lib.dylib target/release/libkv_lib.dylib
+          else
+            cargo build --release
+          fi
 
       - name: Build (cmake)
         if: needs.prepare.outputs.build == 'cmake'
