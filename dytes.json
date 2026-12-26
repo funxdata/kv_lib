@@ -1,7 +1,7 @@
 {
   "name": "kv_lib",
   "uuid": "d7921984-9020-4006-a356-a0c74578e4ac",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "generic key-value store with vector search",
   "keywords": [
     "kv",
@@ -18,13 +18,19 @@
     "qwen3-embed": "1.0.0"
   },
   "platform-exports": {
-    "windows": {
+    "windows_x64": {
       "./target/release/kv_lib.dll": "kv_lib.dll"
     },
-    "linux": {
+    "linux_x64": {
       "./target/release/libkv_lib.so": "kv_lib.so"
     },
-    "macos": {
+    "linux_arm64": {
+      "./target/release/libkv_lib.so": "kv_lib.alib"
+    },
+    "macos_x64": {
+      "./target/release/libkv_lib.dylib": "kv_lib.dylib"
+    },
+    "macos_arm64": {
       "./target/release/libkv_lib.dylib": "kv_lib.dylib"
     }
   }

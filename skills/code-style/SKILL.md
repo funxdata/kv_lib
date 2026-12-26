@@ -184,7 +184,7 @@ pub extern "C" fn kv_collection(json_in: *const c_char, json_out: *mut c_char) -
 - C 签名、`json_in` / `json_out` 约定；
 - `action` 集合、请求字段、响应字段；
 - 错误码映射；
-- 输出上限（`kv_search` 1 MiB，其余 64 KiB）；
+- 输出上限（1 MiB）；
 - 既有行为（例如 `kv_search` 只接受 `query`，不接受 `vector`）。
 
 允许的修改：在不改变上述契约的前提下修复内部实现、整理分层或补充测试。确实需要变更契约时，先说明原因、影响和兼容性，等待用户明确确认，并同步更新 `docs/ffi.md`。

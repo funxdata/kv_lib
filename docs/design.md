@@ -37,7 +37,7 @@ src/
 │   └── vector.rs        # kv_embed / kv_search
 ├── utils/
 │   ├── mod.rs           # 仅模块声明
-│   ├── cjson.rs         # FFI 响应缓冲（默认 64 KiB，搜索 1 MiB）
+│   ├── cjson.rs         # FFI 响应缓冲（默认 1 MiB）
 │   ├── db.rs            # Db trait、SqliteDb、SQL 辅助函数
 │   ├── embedding.rs     # qwen3-embed 文本向量化（llama-cpp-2）
 │   ├── error.rs         # KvError（业务错误码）与 Result 别名
@@ -62,7 +62,7 @@ src/
    │  C ABI: kv_collection / kv_embed / kv_search
    ▼
 FFI 层
-   │  json_in ──► serde_json ──► store::* ──► json_out (默认 64 KiB / 搜索 1 MiB)
+   │  json_in ──► serde_json ──► store::* ──► json_out (1 MiB)
    ▼
 Store（进程内单例，OnceLock）
    ├── Db        → SqliteDb → SQLite (./database/*.db)
@@ -383,7 +383,7 @@ int kv_xxx(const char *json_in, char *json_out);
 ```
 
 - `json_in` 为 NUL 结尾的 UTF-8 JSON；空字符串按 `{}` 处理；
-- `json_out` 由调用方提供；`kv_search` 至少 1 MiB，其余接口至少 64 KiB；
+- `json_out` 由调用方提供；所有接口至少 1 MiB；
 - 返回值：`0` 成功写入响应；`-1` `json_out` 为空；`-2` 响应超过对应上限；
 - 业务错误通过 JSON 中的 `code` 表达。
 
@@ -522,7 +522,7 @@ SQLite 错误统一转为 500601。
 3. **显式 `text_hash`**：请求可直接覆盖文本哈希；若传入与文本不匹配的值，后续增量嵌入会认为无需更新。
 4. **`dim` 请求字段**：记录写入不再走 FFI；`PutItem.dim` 已移除。
 5. **无向量写入**：嵌入失败不会回滚记录，记录以 `vector=NULL` 写入并在 `errors` 中报告；调用方需要检查 `errors` 或后续执行 `embed`。
-6. **响应上限**：`kv_search` 为 1 MiB，其余 FFI 接口为 64 KiB；`get` 已按需查询向量列来降低超限风险，但大 `value` 或 `with_vector=true` 仍可能触发 C 返回值 `-2`。
+6. **响应上限**：所有 FFI 接口均为 1 MiB；`get` 已按需查询向量列来降低超限风险，但大 `value` 或 `with_vector=true` 仍可能触发 C 返回值 `-2`。
 7. **并发**：`Store` 是进程内单例；schema 初始化、索引缓存、嵌入引擎分别用锁保护。记录写入没有跨分片事务，并发写同一 key 时依赖 `UNIQUE(key)` 与后写覆盖。
 8. **文件路径约定**：分片文件固定放在 `./database/` 下；`SqliteDb` 按数据库名映射路径。
 9. **`run_with_large_stack`**：`utils/threading.rs` 提供了 64 MiB 栈的工作线程封装，但当前没有调用点。

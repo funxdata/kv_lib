@@ -33,7 +33,7 @@ jobs:
             echo "Cargo.toml 版本 ${cargo_version} 与 dytes.json 版本 ${version} 不一致" >&2
             exit 1
           fi
-          platforms=$(node -e "const d=require('./dytes.json');const p=Object.keys(d['platform-exports']||{});process.stdout.write(JSON.stringify(p.length?p:['windows']))")
+          platforms=$(node -e "const d=require('./dytes.json');const p=Object.keys(d['platform-exports']||{});process.stdout.write(JSON.stringify(p.length?p:['windows_x64']))")
           if [ -f CMakeLists.txt ]; then
             build=cmake
           elif [ -f Cargo.toml ]; then
@@ -53,7 +53,7 @@ jobs:
       max-parallel: 1
       matrix:
         platform: ${{ fromJson(needs.prepare.outputs.platforms) }}
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.platform == 'windows_x64' && 'windows-latest' || matrix.platform == 'linux_x64' && 'ubuntu-22.04' || matrix.platform == 'linux_arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'macos_x64' && 'macos-15-intel' || matrix.platform == 'macos_arm64' && 'macos-latest' || 'ubuntu-22.04' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,11 +64,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Cargo build dependencies (Unix)
-        if: needs.prepare.outputs.build == 'cargo' && matrix.platform != 'windows'
+        if: needs.prepare.outputs.build == 'cargo' && matrix.platform != 'windows_x64'
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.platform }}" = "linux" ]; then
+          if [[ "${{ matrix.platform }}" == linux_* ]]; then
             sudo apt-get update
             sudo apt-get install -y cmake ninja-build pkg-config clang libclang-dev
           else
@@ -76,16 +76,16 @@ jobs:
           fi
 
       - name: Install CMake dependencies (Windows)
-        if: needs.prepare.outputs.build == 'cmake' && matrix.platform == 'windows'
+        if: needs.prepare.outputs.build == 'cmake' && matrix.platform == 'windows_x64'
         shell: pwsh
         run: choco install -y cmake ninja
 
       - name: Install CMake dependencies (Unix)
-        if: needs.prepare.outputs.build == 'cmake' && matrix.platform != 'windows'
+        if: needs.prepare.outputs.build == 'cmake' && matrix.platform != 'windows_x64'
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.platform }}" = "linux" ]; then
+          if [[ "${{ matrix.platform }}" == linux_* ]]; then
             sudo apt-get update
             sudo apt-get install -y cmake ninja-build pkg-config
           else
@@ -105,20 +105,8 @@ jobs:
           cmake --build build --config Release
 
       - name: Publish with dytes
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ runner.os }}" in
-            Windows) asset="dytes-windows.exe"; bin="dytes.exe" ;;
-            Linux)   asset="dytes-linux.bin";   bin="dytes" ;;
-            macOS)   asset="dytes-macos.bin";   bin="dytes" ;;
-            *) echo "unsupported runner: ${{ runner.os }}" >&2; exit 1 ;;
-          esac
-          bin_dir="${RUNNER_TEMP}/dytes-bin"
-          mkdir -p "${bin_dir}"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-            "https://github.com/dytescn/dytes/releases/download/v0.3.2/${asset}" \
-            -o "${bin_dir}/${bin}"
-          chmod +x "${bin_dir}/${bin}"
-          "${bin_dir}/${bin}" --version
-          "${bin_dir}/${bin}" publish
+        uses: dytescn/dytes@v0.3.14
+        with:
+          command: publish
+        env:
+          DYTES_PLATFORM: ${{ matrix.platform }}

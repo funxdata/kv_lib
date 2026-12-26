@@ -27,7 +27,7 @@ int kv_xxx(const char *json_in, char *json_out);
 ```
 
 - `json_in`：NUL 结尾的 UTF-8 JSON 请求；空字符串按 `{}` 处理；
-- `json_out`：调用方提供的输出缓冲区；`kv_search` 至少 1 MiB，其余接口至少 64 KiB；
+- `json_out`：调用方提供的输出缓冲区；至少 1 MiB（`kv_search` 与其余接口一致）；
 - 返回值：
   - `0`：已写入响应；
   - `-1`：`json_out` 为空指针；
@@ -334,7 +334,7 @@ int kv_xxx(const char *json_in, char *json_out);
 | `page_size`（仅集合 `list`） | 1..=100 |
 | `top_k` | 1..=100 |
 | `candidate_keys` | 精确扫描路径 ≤500 |
-| 响应大小 | `kv_search` <1 MiB；其他接口 <64 KiB，否则 C 返回 `-2` |
+| 响应大小 | 所有接口 <1 MiB，否则 C 返回 `-2` |
 
 ## 8. 已知限制
 
@@ -467,4 +467,4 @@ int kv_xxx(const char *json_in, char *json_out);
 
 - 单批 ≤500 条；`page_size` 1..=100；
 - `meta` ≤8 KiB；`value` ≤256 KiB；`text` ≤64 KiB；
-- 输出缓冲区 64 KiB（`kv_search` 为 1 MiB）。
+- 输出缓冲区 1 MiB。

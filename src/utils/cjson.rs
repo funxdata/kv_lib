@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use std::ffi::{c_char, c_int};
 
-/// Default output limit for `kv_collection` / `kv_embed` (64 KiB).
-pub const DEFAULT_OUT_BUF_SIZE: usize = 64 * 1024;
+/// Default output limit for `kv_collection` / `kv_embed` (1 MiB).
+pub const DEFAULT_OUT_BUF_SIZE: usize = 1024 * 1024;
 /// Output limit for `kv_search` (1 MiB).
 pub const SEARCH_OUT_BUF_SIZE: usize = 1024 * 1024;
 
