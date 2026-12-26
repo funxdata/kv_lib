@@ -57,7 +57,7 @@ jobs:
       max-parallel: 1
       matrix:
         platform: ${{ fromJson(needs.prepare.outputs.platforms) }}
-    runs-on: ${{ matrix.platform == 'windows_x64' && 'windows-latest' || matrix.platform == 'linux_x64' && 'ubuntu-22.04' || matrix.platform == 'linux_arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'macos_x64' && 'macos-15-intel' || matrix.platform == 'macos_arm64' && 'macos-latest' || 'ubuntu-22.04' }}
+    runs-on: ${{ matrix.platform == 'windows_x64' && 'windows-latest' || matrix.platform == 'linux_x64' && 'ubuntu-22.04' || matrix.platform == 'linux_arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'macos_x64' && 'macos-15-intel' || matrix.platform == 'macos_arm64' && 'macos-15' || 'ubuntu-22.04' }}
     steps:
       - uses: actions/checkout@v4
         with:
